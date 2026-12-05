@@ -1,0 +1,63 @@
+{
+  "description": "审方规则包：炮制剂量上限与先煎要求（LIMIT）及特种配伍豁免依据（EXEMPTION）。规则写库即传播状态指纹并失效陈旧剂量结论。",
+  "rules": [
+    {
+      "rule_id": "RV-LIMIT-FUZI-ZHI",
+      "rule_kind": "LIMIT",
+      "herb_code": "CP010",
+      "canonical_name": "附子",
+      "processing_method": "制",
+      "max_grams": 15.0,
+      "require_pre_decoct": true,
+      "basis": "《中国药典》2020年版附子项下：3~15g，须先煎30~60分钟至口尝无麻舌感",
+      "revision_scope": "ALL",
+      "priority": 100
+    },
+    {
+      "rule_id": "RV-LIMIT-LONGGU",
+      "rule_kind": "LIMIT",
+      "herb_code": "CP006",
+      "canonical_name": "龙骨",
+      "processing_method": "",
+      "max_grams": 30.0,
+      "require_pre_decoct": true,
+      "basis": "矿物类龙骨质地坚硬，宜先煎久煎出有效成分，常用量15~30g",
+      "revision_scope": "ALL",
+      "priority": 50
+    },
+    {
+      "rule_id": "RV-LIMIT-MULI",
+      "rule_kind": "LIMIT",
+      "herb_code": "CP007",
+      "canonical_name": "牡蛎",
+      "processing_method": "",
+      "max_grams": 30.0,
+      "require_pre_decoct": true,
+      "basis": "介壳类牡蛎质地坚硬，宜先煎，常用量9~30g",
+      "revision_scope": "ALL",
+      "priority": 50
+    },
+    {
+      "rule_id": "RV-EXEMPT-FUZI-SINI",
+      "rule_kind": "EXEMPTION",
+      "herb_code": "CP010",
+      "canonical_name": "附子",
+      "processing_method": "制",
+      "exemption_max_grams": 30.0,
+      "basis": "院内特种配伍备案：经方四逆汤类大剂量制附子（≤30g）配伍依据，医师双签字确认",
+      "revision_scope": "ALL",
+      "priority": 90
+    },
+    {
+      "rule_id": "RV-EXEMPT-HUANGQI-BZYQT",
+      "rule_kind": "EXEMPTION",
+      "herb_code": "CP001",
+      "canonical_name": "黄芪",
+      "processing_method": "",
+      "exemption_max_grams": 60.0,
+      "basis": "院内特种配伍备案：补中益气汤类大剂量黄芪（≤60g）升降配伍依据",
+      "revision_scope": "ALL",
+      "priority": 90
+    }
+  ]
+}

@@ -10,12 +10,13 @@
 - `M2 materia_dict` → `core`, `M1`
 - `M4 dosage_parser` → `M1`, `M2`
 - `M5 conflict_resolver` → `core`, `M2`, `M3`, `M4(contracts)`
-- `M6 fallback_router` → `core`, `M2`, `M3`, `M4`, `M5`
-- `M7 dispense_audit` → `core`, `M3`, `M6`
+- `M8 review_adjudicator` → `core`, `M2(contracts)`
+- `M6 fallback_router` → `core`, `M2`, `M3`, `M4`, `M5`, `M8`
+- `M7 dispense_audit` → `core`, `M3`, `M6`, `M8(contracts)`
 
 ## 2. SQLite WAL 持久化表结构与版本传播
 
-状态库默认开启 `PRAGMA journal_mode=WAL` 与 `PRAGMA synchronous=NORMAL`，包含 8 张核心表：
+状态库默认开启 `PRAGMA journal_mode=WAL` 与 `PRAGMA synchronous=NORMAL`，包含 9 张核心表：
 
 | 表名 | 职责 | 关键字段 |
 | --- | --- | --- |
@@ -24,24 +25,42 @@
 | `alias_edges` | 俗名等价类无向边集合 | `term_a`, `term_b`, `source_tag` |
 | `banned_aliases` | 分版本生效的禁用混淆别称表 | `alias`, `risk_level`, `notice_id`, `suggested_canonical`, `introduced_in_revision`, `active` |
 | `conflict_rules` | 多规则优先级裁决表 | `rule_id`, `tier`, `priority`, `match_term`, `match_method`, `action`, `revision_scope` |
+| `review_rules` | 审方限量/先煎与特种配伍依据规则表 | `rule_id`, `rule_kind`, `herb_code`, `processing_method`, `max_grams`, `require_pre_decoct`, `exemption_max_grams`, `basis`, `revision_scope`, `priority` |
 | `state_meta` | 当前激活版本、世代号与全局状态指纹 | `active_revision_id`, `generation_seq`, `state_fingerprint` |
 | `rewrite_cache` | 按查询哈希与状态指纹键控的改写缓存 | `cache_key`, `query_hash`, `revision_id`, `state_fingerprint`, `status`, `invalidated_at` |
-| `dispense_audits` | 处方改写审计单与禁用别名拦截单 | `ticket_id`, `raw_query`, `orig_span_json`, `route_status`, `intercepted_flag`, `cache_status` |
+| `dispense_audits` | 处方改写审计单、审方单与禁用别名拦截单 | `ticket_id`, `raw_query`, `orig_span_json`, `route_status`, `intercepted_flag`, `cache_status` |
 
 ### 跨模块换版传播协议
 
-当 `release_window` 切换激活版本，或 `materia_dict` 新增/更新禁用别名与俗名边，或 `conflict_resolver` 更新裁决规则时：
-1. `PharmacopoeiaStore.bump_state_generation` 在同一事务中递增 `generation_seq`，并对激活版本、禁用表、规则集、词条集计算确定性 SHA-256 `state_fingerprint`。
+当 `release_window` 切换激活版本，或 `materia_dict` 新增/更新禁用别名与俗名边，或 `conflict_resolver` 更新裁决规则，或 `review_adjudicator` 更新审方限量/配伍依据规则时：
+1. `PharmacopoeiaStore.bump_state_generation` 在同一事务中递增 `generation_seq`，并对激活版本、禁用表、规则集、审方规则集、词条集计算确定性 SHA-256 `state_fingerprint`。
 2. 事务内将 `rewrite_cache` 中所有 `status='VALID'` 且指纹不等的记录原子标记为 `status='INVALIDATED'`。
-3. 下游 `conflict_resolver`、`fallback_router`、`dispense_audit` 在下次请求读取最新快照与指纹，自动跳过陈旧缓存并重新计算，结果标记 `cache_status="INVALIDATED_RECOMPUTED"`。
+3. 下游 `conflict_resolver`、`fallback_router`、`dispense_audit` 在下次请求读取最新快照与指纹，自动跳过陈旧缓存并重新计算（含剂量结论与审方去向），结果标记 `cache_status="INVALIDATED_RECOMPUTED"`。
 
 ## 3. 核心业务路由状态码
 
-- `ROUTE_OK`：成功归并为合法药典正名与合规炮制规格。
+- `ROUTE_OK`：成功归并为合法药典正名与合规炮制规格，且审方核对放行（`REVIEW_PASS`）。
+- `ROUTE_MANUAL_REVIEW`：审方核对转人工（`REVIEW_MANUAL`）——超限量但特种配伍依据在案、非毒性超量无依据，或毒性/矿物类饮片缺先煎嘱托；不得视为正常放行。
+- `ROUTE_BLOCKED_REVIEW`：审方核对拦截（`REVIEW_BLOCK`）——毒性饮片超限量且无配伍依据覆盖；审方单留痕依据与原剂量片段。
 - `ROUTE_BLOCKED_BANNED_ALIAS`：命中当前版本禁用混淆别名，阻断调剂并签发 `BannedAliasInterceptOrder`。
 - `ROUTE_DEGRADED_NO_MATCH`：词典未收录且束搜索无合法候选，安全退化不触发 0/0 异常。
 - `ROUTE_DEGRADED_EMPTY_QUERY`：剥离空白、标点与括号注记后检索词为空。
 - `ROUTE_DEGRADED_LOW_CONFIDENCE`：首位候选概率低于置信度阈值，退化转人工审方。
+
+### 审方三级裁决矩阵（M8）
+
+改写或工艺纠正后，按**最终饮片**（正名 + 炮制规格）重算剂量结论与候选排序，再执行核对：
+
+| 情形 | 毒性 | 配伍依据 | 嘱托 | 去向 |
+| --- | --- | --- | --- | --- |
+| 剂量 ≤ 有效上限且先煎满足 | — | — | — | 放行 `REVIEW_PASS` |
+| 超上限但 ≤ 豁免上限 | 否 | 有备案依据 | — | 放行并留痕依据 `REVIEW_PASS` |
+| 超上限但 ≤ 豁免上限 | 是 | 有备案依据 | — | 转人工 `REVIEW_MANUAL` |
+| 超上限且无依据/超豁免上限 | 否 | 无 | — | 转人工 `REVIEW_MANUAL` |
+| 超上限且无依据/超豁免上限 | 是 | 无 | — | 拦截 `REVIEW_BLOCK` |
+| 缺先煎嘱托（毒性/矿物/介壳） | — | — | 缺先煎 | 转人工 `REVIEW_MANUAL` |
+
+有效上限取审方 `LIMIT` 规则 `max_grams`（按 `(-priority, rule_id)` 全序取优胜），缺省回落药典词条常规上限；先煎要求默认覆盖毒性饮片与矿物/介壳类，`LIMIT` 规则可追加。裁决为纯函数，同一处方重算后去向恒一致；毒性饮片超量或缺先煎绝无正常放行。
 
 ## 4. HTTP 接口契约
 
@@ -51,7 +70,9 @@
 | `GET` | `/routes` | 返回全部已注册 HTTP 路由清单 |
 | `GET` | `/api/revisions` | 查询词典版本列表、时间窗重叠冲突及可选 `?at=<ISO8601>` 边界裁决 |
 | `POST` | `/api/revisions/activate` | 按 `revision_id` 或 `at` 切换激活版本并返回失效缓存行数 |
-| `POST` | `/api/query` | 执行处方清洗、束搜索归一、规则裁决并落库审计单 |
+| `POST` | `/api/query` | 执行处方清洗、束搜索归一、规则裁决、审方核对并落库审计单（响应含 `review_sheet` 审方单） |
 | `POST` | `/api/banned-aliases` | 动态录入或更新禁用别名通告并立即传播缓存失效 |
-| `GET` | `/api/audits` | 按 `limit` / `intercepted_only` / `revision_id` 查询审计单与拦截单 |
+| `GET` | `/api/review-rules` | 查询审方限量/先煎/特种配伍依据规则清单 |
+| `POST` | `/api/review-rules` | 新增或更新审方规则（`rule_kind` = `LIMIT`/`EXEMPTION`）并立即传播缓存失效重算 |
+| `GET` | `/api/audits` | 按 `limit` / `intercepted_only` / `revision_id` 查询审计单、审方单与拦截单 |
 | `POST` | `/api/audits/reconcile` | 对比 `from_revision` 与 `to_revision` 下的处方影响变化清单 |

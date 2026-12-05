@@ -6,7 +6,7 @@
 
 ## 核心能力与架构
 
-系统采用 7 个物理隔离的业务子包（无环 DAG，跨模块仅通过 `contracts.py` / `service.py` 衔接），共享底层 SQLite WAL 状态库 `src/herb_term_search/core/pharmacopoeia_store.py`：
+系统采用 8 个物理隔离的业务子包（无环 DAG，跨模块仅通过 `contracts.py` / `service.py` 衔接），共享底层 SQLite WAL 状态库 `src/herb_term_search/core/pharmacopoeia_store.py`：
 
 1. **M1 `script_cleaner`**：繁简/药典异体字/全半角与兼容单位清洗，单趟构建精确字符级 Offset 映射，确保任意清洗子串可反切片回原处方文本。
 2. **M2 `materia_dict`**：基于顺序无关并查集（Union-Find）归并地方俗名等价类，恒定选取药典正名作为代表元，并维护分版本生效的禁用混淆别称表。
@@ -15,6 +15,7 @@
 5. **M5 `conflict_resolver`**：多条俗名映射与禁忌规则按显式安全层级、优先级与特异度全序裁决，打乱规则顺序结果与冲突归因链保持一致。
 6. **M6 `fallback_router`**：最大值平移 LogSumExp/Softmax 数值稳定打分、无命中/空候选集防 0/0 安全退化路由，以及按 SQLite 状态指纹自动失效重算的改写缓存。
 7. **M7 `dispense_audit`**：不可变处方改写审计留痕、结构化禁用别名拦截单（附原处方违规切片坐标）以及双版本换版影响对账报告。
+8. **M8 `review_adjudicator`**：中药审方裁决——在查询入口按最终饮片核对炮制剂量上限与先煎嘱托，依毒性、特种配伍依据与嘱托三级裁定放行/转人工/拦截，并把依据与原剂量片段留在审方单；审方规则写库即传播状态指纹，陈旧剂量结论自动失效重算。
 
 ## 快速运行（零第三方依赖）
 
@@ -28,6 +29,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 
 ```bash
 # 标准处方归一 + CP-2020-R1 -> CP-2025-R2 词典换版缓存失效演示与对账
+# （含中药审方三级裁决与审方规则变更重算演示）
 PYTHONPATH=src python3 -m herb_term_search.cli demo
 
 # 脏数据与退化处方验证（异体字/零宽符/非法煅制/虚构饮片/禁用别名）

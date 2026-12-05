@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from herb_term_search.review_adjudicator.contracts import ReviewSheet
+
 
 @dataclass(frozen=True)
 class BannedAliasInterceptOrder:
@@ -54,6 +56,7 @@ class DispenseAuditTicket:
     conflict_count: int
     cache_status: str
     intercept_order: BannedAliasInterceptOrder | None = None
+    review_sheet: ReviewSheet | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -73,6 +76,7 @@ class DispenseAuditTicket:
             "conflict_count": self.conflict_count,
             "cache_status": self.cache_status,
             "intercept_order": self.intercept_order.to_dict() if self.intercept_order else None,
+            "review_sheet": self.review_sheet.to_dict() if self.review_sheet else None,
         }
 
 

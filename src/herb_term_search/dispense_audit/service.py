@@ -15,6 +15,7 @@ from herb_term_search.dispense_audit.contracts import (
 from herb_term_search.fallback_router.contracts import RouteDecision
 from herb_term_search.fallback_router.service import FallbackRouterService
 from herb_term_search.release_window.service import ReleaseWindowService
+from herb_term_search.review_adjudicator.contracts import ReviewSheet
 
 
 class DispenseAuditService:
@@ -148,6 +149,7 @@ class DispenseAuditService:
                 else None
             )
             span = data.get("orig_span", [0, 0])
+            sheet_data = data.get("review_sheet")
             tickets.append(
                 DispenseAuditTicket(
                     ticket_id=data["ticket_id"],
@@ -166,6 +168,7 @@ class DispenseAuditService:
                     conflict_count=int(data["conflict_count"]),
                     cache_status=data["cache_status"],
                     intercept_order=order_obj,
+                    review_sheet=ReviewSheet.from_dict(sheet_data) if sheet_data else None,
                 )
             )
         return tickets
@@ -185,6 +188,14 @@ class DispenseAuditService:
                 ORDER BY revision_id ASC
                 """
             ).fetchall()
+            by_status = conn.execute(
+                """
+                SELECT route_status, COUNT(*) AS cnt
+                FROM dispense_audits
+                GROUP BY route_status
+                ORDER BY route_status ASC
+                """
+            ).fetchall()
         return {
             "active_revision_id": self._release_window.get_active_revision_id(),
             "total_audits": int(total),
@@ -197,5 +208,9 @@ class DispenseAuditService:
                     "intercepted": int(r["intercepted_cnt"] or 0),
                 }
                 for r in by_rev
+            ],
+            "by_route_status": [
+                {"route_status": r["route_status"], "count": int(r["cnt"])}
+                for r in by_status
             ],
         }

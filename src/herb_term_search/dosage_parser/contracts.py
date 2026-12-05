@@ -38,6 +38,8 @@ class ParsedPrescriptionTerm:
     repeated_prefix_collapsed: bool = False
     stem_orig_span: tuple[int, int] = (0, 0)
     stem_orig_text: str = ""
+    dosage_orig_span: tuple[int, int] = (0, 0)
+    dosage_orig_text: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -51,6 +53,8 @@ class ParsedPrescriptionTerm:
             "repeated_prefix_collapsed": self.repeated_prefix_collapsed,
             "stem_orig_span": list(self.stem_orig_span),
             "stem_orig_text": self.stem_orig_text,
+            "dosage_orig_span": list(self.dosage_orig_span),
+            "dosage_orig_text": self.dosage_orig_text,
         }
 
 

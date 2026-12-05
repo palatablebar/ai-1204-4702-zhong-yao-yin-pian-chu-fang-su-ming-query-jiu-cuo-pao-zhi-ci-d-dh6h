@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from herb_term_search.review_adjudicator.contracts import ReviewSheet
+
 
 @dataclass(frozen=True)
 class ScoredHerbCandidate:
@@ -84,6 +86,8 @@ class RouteDecision:
     conflict_winning_rule: str = ""
     masked_transitions: tuple[str, ...] = field(default_factory=tuple)
     cycles_blocked: int = 0
+    review_outcome: str = ""
+    review_sheet: ReviewSheet | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -111,6 +115,8 @@ class RouteDecision:
             "conflict_winning_rule": self.conflict_winning_rule,
             "masked_transitions": list(self.masked_transitions),
             "cycles_blocked": self.cycles_blocked,
+            "review_outcome": self.review_outcome,
+            "review_sheet": self.review_sheet.to_dict() if self.review_sheet else None,
         }
 
     @classmethod
@@ -155,4 +161,8 @@ class RouteDecision:
             conflict_winning_rule=data.get("conflict_winning_rule", ""),
             masked_transitions=tuple(data.get("masked_transitions", [])),
             cycles_blocked=int(data.get("cycles_blocked", 0)),
+            review_outcome=data.get("review_outcome", ""),
+            review_sheet=(
+                ReviewSheet.from_dict(data["review_sheet"]) if data.get("review_sheet") else None
+            ),
         )

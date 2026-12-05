@@ -74,6 +74,16 @@ class DosageParserService:
                     stem_orig_text=proof.orig_substring,
                 )
 
+        # 同样反查剂量表达式在原始处方中的切片，作为审方单留痕的原剂量片段
+        if parsed.dosage is not None and parsed.dosage.raw_expression:
+            dose_proof = self._cleaner.locate_substring(clean_res, parsed.dosage.raw_expression)
+            if dose_proof is not None:
+                parsed = replace(
+                    parsed,
+                    dosage_orig_span=(dose_proof.orig_start, dose_proof.orig_end),
+                    dosage_orig_text=dose_proof.orig_substring,
+                )
+
         result = self._decoder.decode(
             parsed=parsed,
             entries_by_name=entries_by_name,
@@ -112,6 +122,10 @@ class DosageParserService:
             within_pharmacopoeia_range=True,
             range_note=f"在药典常用范围[{entry.min_grams}g, {entry.max_grams}g]内",
         )
+
+    def validate_dosage_for_entry(self, dosage: DosageSpec, entry: MateriaEntry) -> DosageSpec:
+        """按指定饮片词条重算剂量区间结论（供路由层对最终饮片复核）。"""
+        return self._validate_dosage_range(dosage, entry)
 
     def check_transition_legality(self, entry: MateriaEntry, method: str) -> tuple[bool, str]:
         return is_processing_transition_legal(entry, method)

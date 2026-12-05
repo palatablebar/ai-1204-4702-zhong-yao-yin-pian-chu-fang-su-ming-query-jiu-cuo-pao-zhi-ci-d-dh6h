@@ -30,7 +30,7 @@ class DispenseAuditLedger:
         ticket_id = f"AUD-{decision.revision_id}-{digest}"
 
         intercept_order: BannedAliasInterceptOrder | None = None
-        if decision.intercepted:
+        if decision.intercepted and decision.route_status == "ROUTE_BLOCKED_BANNED_ALIAS":
             offending_slice = decision.stem_orig_text
             if not offending_slice and decision.stem_orig_span[1] > decision.stem_orig_span[0]:
                 s_idx, e_idx = decision.stem_orig_span
@@ -65,6 +65,7 @@ class DispenseAuditLedger:
             conflict_count=decision.conflict_count,
             cache_status=decision.cache_status,
             intercept_order=intercept_order,
+            review_sheet=decision.review_sheet,
         )
 
     def classify_delta(

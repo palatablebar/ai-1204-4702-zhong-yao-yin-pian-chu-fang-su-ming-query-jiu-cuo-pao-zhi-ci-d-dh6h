@@ -87,6 +87,21 @@ CREATE TABLE IF NOT EXISTS conflict_rules (
     enabled INTEGER NOT NULL DEFAULT 1
 );
 
+CREATE TABLE IF NOT EXISTS review_rules (
+    rule_id TEXT PRIMARY KEY,
+    rule_kind TEXT NOT NULL DEFAULT 'LIMIT',
+    herb_code TEXT NOT NULL DEFAULT '',
+    canonical_name TEXT NOT NULL DEFAULT '',
+    processing_method TEXT NOT NULL DEFAULT '',
+    max_grams REAL,
+    require_pre_decoct INTEGER NOT NULL DEFAULT 0,
+    exemption_max_grams REAL,
+    basis TEXT NOT NULL DEFAULT '',
+    revision_scope TEXT NOT NULL DEFAULT 'ALL',
+    priority INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+
 CREATE TABLE IF NOT EXISTS state_meta (
     meta_key TEXT PRIMARY KEY,
     meta_value TEXT NOT NULL
@@ -214,12 +229,22 @@ class PharmacopoeiaStore:
             ORDER BY herb_code ASC
             """
         ).fetchall()
+        review_rule_rows = conn.execute(
+            """
+            SELECT rule_id, rule_kind, herb_code, canonical_name, processing_method,
+                   max_grams, require_pre_decoct, exemption_max_grams,
+                   revision_scope, priority, enabled
+            FROM review_rules
+            ORDER BY rule_id ASC
+            """
+        ).fetchall()
         material = {
             "active_revision_id": active_rev,
             "banned": [dict(r) for r in banned_rows],
             "rules": [dict(r) for r in rule_rows],
             "aliases": [[r["term_a"], r["term_b"]] for r in alias_rows],
             "entries": [dict(r) for r in entry_rows],
+            "review_rules": [dict(r) for r in review_rule_rows],
         }
         digest = hashlib.sha256(
             json.dumps(material, ensure_ascii=False, sort_keys=True).encode("utf-8")

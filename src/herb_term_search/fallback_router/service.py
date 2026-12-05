@@ -21,6 +21,11 @@ from herb_term_search.fallback_router.scoring_router import (
 )
 from herb_term_search.materia_dict.service import MateriaDictService
 from herb_term_search.release_window.service import ReleaseWindowService
+from herb_term_search.review_adjudicator.contracts import (
+    REVIEW_BLOCK,
+    REVIEW_MANUAL,
+)
+from herb_term_search.review_adjudicator.service import ReviewAdjudicatorService
 
 
 def hash_query_key(raw_query: str) -> str:
@@ -39,12 +44,14 @@ class FallbackRouterService:
         materia_dict: MateriaDictService,
         temperature: float = 1.0,
         min_confidence: float = 0.35,
+        review_adjudicator: ReviewAdjudicatorService | None = None,
     ) -> None:
         self._store = store
         self._dosage_parser = dosage_parser
         self._conflict_resolver = conflict_resolver
         self._release_window = release_window
         self._materia_dict = materia_dict
+        self._review = review_adjudicator or ReviewAdjudicatorService(store=store)
         self._scorer = StableCandidateScorer(
             temperature=temperature,
             min_confidence=min_confidence,
@@ -154,13 +161,44 @@ class FallbackRouterService:
         selected_canonical = scored[0].canonical_herb if scored and route_status == "ROUTE_OK" else None
         selected_method = scored[0].processing_method if scored and route_status == "ROUTE_OK" else None
 
+        # 3) 中药审方：改写/工艺纠正后按最终饮片重算剂量结论与候选排序，
+        #    核对炮制剂量上限与先煎要求，按毒性/配伍依据/嘱托裁决放行、转人工或拦截
+        intercepted = False
+        review_outcome = ""
+        review_sheet = None
+        if route_status == "ROUTE_OK" and selected_canonical:
+            final_lookup = self._materia_dict.lookup(selected_canonical, active_revision=active_rev)
+            final_entry = final_lookup.entry
+            if final_entry is not None:
+                if parsed.dosage is not None and parsed.dosage.grams is not None:
+                    revalidated = self._dosage_parser.validate_dosage_for_entry(
+                        parsed.dosage, final_entry
+                    )
+                    dosage_note = revalidated.range_note
+                review_sheet = self._review.adjudicate(
+                    entry=final_entry,
+                    method=selected_method or final_entry.default_method,
+                    dosage_grams=dosage_grams,
+                    dosage_orig_text=parsed.dosage_orig_text,
+                    dosage_orig_span=parsed.dosage_orig_span,
+                    decocting_notes=parsed.decocting_notes,
+                    active_revision_id=active_rev,
+                )
+                review_outcome = review_sheet.outcome
+                # 毒性饮片超量或缺先煎等情形不得正常放行：改写最终去向
+                if review_outcome == REVIEW_MANUAL:
+                    route_status = "ROUTE_MANUAL_REVIEW"
+                elif review_outcome == REVIEW_BLOCK:
+                    route_status = "ROUTE_BLOCKED_REVIEW"
+                    intercepted = True
+
         decision = RouteDecision(
             raw_query=raw_query,
             cleaned_core=parsed.core_text,
             stem_orig_span=parsed.stem_orig_span,
             stem_orig_text=parsed.stem_orig_text,
             route_status=route_status,
-            intercepted=False,
+            intercepted=intercepted,
             revision_id=active_rev,
             state_fingerprint=fingerprint,
             cache_status=cache_status,
@@ -176,6 +214,8 @@ class FallbackRouterService:
             conflict_winning_rule=conflict_res.winning_rule.rule_id if conflict_res.winning_rule else "",
             masked_transitions=beam_res.masked_transitions,
             cycles_blocked=beam_res.cycles_blocked,
+            review_outcome=review_outcome,
+            review_sheet=review_sheet,
         )
 
         if can_cache:

@@ -17,6 +17,8 @@ from herb_term_search.dosage_parser.service import DosageParserService
 from herb_term_search.fallback_router.service import FallbackRouterService
 from herb_term_search.materia_dict.service import MateriaDictService
 from herb_term_search.release_window.service import ReleaseWindowService
+from herb_term_search.review_adjudicator.contracts import ReviewRule
+from herb_term_search.review_adjudicator.service import ReviewAdjudicatorService
 from herb_term_search.script_cleaner.service import ScriptCleanerService
 
 
@@ -30,6 +32,7 @@ class EngineRuntime:
     conflict_resolver: ConflictResolverService
     router: FallbackRouterService
     audit: DispenseAuditService
+    review: ReviewAdjudicatorService
     sample_dir: Path
     config_path: Path
 
@@ -84,6 +87,7 @@ def build_runtime(
         materia_dict=materia_dict,
         release_window=release_window,
     )
+    review = ReviewAdjudicatorService(store=store)
     router = FallbackRouterService(
         store=store,
         dosage_parser=dosage_parser,
@@ -92,6 +96,7 @@ def build_runtime(
         materia_dict=materia_dict,
         temperature=float(beam_cfg["softmax_temperature"]),
         min_confidence=float(routing_cfg["min_confidence"]),
+        review_adjudicator=review,
     )
     audit = DispenseAuditService(
         store=store,
@@ -108,6 +113,7 @@ def build_runtime(
         conflict_resolver=conflict_resolver,
         router=router,
         audit=audit,
+        review=review,
         sample_dir=resolved_samples,
         config_path=resolved_config,
     )
@@ -120,15 +126,44 @@ def seed_sample_state(runtime: EngineRuntime) -> dict[str, Any]:
     catalog_path = runtime.sample_dir / "pharmacopoeia_catalog.json"
     schedule_path = runtime.sample_dir / "revision_rollout_schedule.json"
     rules_path = runtime.sample_dir / "conflict_rules_pack.json"
+    review_rules_path = runtime.sample_dir / "review_rules_pack.json"
 
     catalog_stats = runtime.materia_dict.load_catalog_file(catalog_path)
     schedule_stats = runtime.release_window.load_schedule_file(schedule_path)
     rules_loaded = runtime.conflict_resolver.load_rules_file(rules_path)
+    review_rules_loaded = runtime.review.load_rules_file(review_rules_path)
     runtime.release_window.activate_revision("CP-2020-R1")
     return {
         "catalog": catalog_stats,
         "schedule": schedule_stats,
         "rules_loaded": rules_loaded,
+        "review_rules_loaded": review_rules_loaded,
+    }
+
+
+def _review_probe_summary(decision, ticket) -> dict[str, Any]:  # noqa: ANN001 - 演示汇总辅助
+    sheet = decision.review_sheet
+    return {
+        "ticket_id": ticket.ticket_id,
+        "raw_query": decision.raw_query,
+        "route_status": decision.route_status,
+        "review_outcome": decision.review_outcome,
+        "final_piece": (
+            f"{sheet.final_method}{sheet.final_canonical}" if sheet else None
+        ),
+        "dosage_grams": decision.dosage_grams,
+        "dosage_orig_text": sheet.dosage_orig_text if sheet else "",
+        "effective_max_grams": sheet.effective_max_grams if sheet else None,
+        "findings": [
+            {
+                "check_kind": f.check_kind,
+                "status": f.status,
+                "severity": f.severity,
+                "basis": f.basis,
+                "rule_id": f.rule_id,
+            }
+            for f in (sheet.findings if sheet else ())
+        ],
     }
 
 
@@ -164,6 +199,54 @@ def run_demo_command(runtime: EngineRuntime) -> dict[str, Any]:
         probe_queries=schedule.get("reconciliation_probe_queries", []),
     )
 
+    # 中药审方演示：按毒性、配伍依据与嘱托三级裁决放行/转人工/拦截
+    review_probes = [
+        "黑顺片 12g（先煎）",  # 制附子限量内且先煎具备 -> 放行
+        "黑顺片 9g",  # 毒性饮片缺先煎嘱托 -> 转人工
+        "黄芪 45g",  # 超常规上限但特种配伍依据在案(≤60g) -> 放行留痕
+        "黑顺片 20g（先煎）",  # 毒性超限量有配伍依据(≤30g) -> 转人工
+        "黑顺片 40g（先煎）",  # 毒性超限量且超豁免上限 -> 拦截
+    ]
+    review_results = []
+    for text in review_probes:
+        probe_decision, probe_ticket = runtime.audit.execute_and_audit(text)
+        review_results.append(_review_probe_summary(probe_decision, probe_ticket))
+
+    # 审方规则变更：制附子上限 15g -> 9g，同一处方剂量结论立即重算，不照旧放行
+    tighten_query = "黑顺片 12g（先煎）"
+    before_tighten, before_ticket = runtime.audit.execute_and_audit(tighten_query)
+    runtime.review.upsert_rule(
+        ReviewRule(
+            rule_id="RV-LIMIT-FUZI-ZHI",
+            rule_kind="LIMIT",
+            herb_code="CP010",
+            canonical_name="附子",
+            processing_method="制",
+            max_grams=9.0,
+            require_pre_decoct=True,
+            basis="（演示）院内审方规则收紧：制附子上限调整为9g，须先煎",
+            revision_scope="ALL",
+            priority=100,
+        )
+    )
+    after_tighten, after_ticket2 = runtime.audit.execute_and_audit(tighten_query)
+    # 恢复 15g 上限：同一处方重算后去向与基线一致
+    runtime.review.upsert_rule(
+        ReviewRule(
+            rule_id="RV-LIMIT-FUZI-ZHI",
+            rule_kind="LIMIT",
+            herb_code="CP010",
+            canonical_name="附子",
+            processing_method="制",
+            max_grams=15.0,
+            require_pre_decoct=True,
+            basis="《中国药典》2020年版附子项下：3~15g，须先煎30~60分钟至口尝无麻舌感",
+            revision_scope="ALL",
+            priority=100,
+        )
+    )
+    restored, restored_ticket = runtime.audit.execute_and_audit(tighten_query)
+
     return {
         "command": "demo",
         "r1_processed_count": len(r1_results),
@@ -182,6 +265,16 @@ def run_demo_command(runtime: EngineRuntime) -> dict[str, Any]:
                 "route_status": after_switch.route_status,
                 "cache_status": after_switch.cache_status,
                 "intercept_order_id": after_ticket.intercept_order.order_id if after_ticket.intercept_order else None,
+            },
+        },
+        "prescription_review": {
+            "probes": review_results,
+            "rule_change_recompute": {
+                "query": tighten_query,
+                "before": _review_probe_summary(before_tighten, before_ticket),
+                "after_limit_tightened": _review_probe_summary(after_tighten, after_ticket2),
+                "after_limit_restored": _review_probe_summary(restored, restored_ticket),
+                "recompute_consistent": restored.review_outcome == before_tighten.review_outcome,
             },
         },
         "reconciliation": reconcile_report.to_dict(),

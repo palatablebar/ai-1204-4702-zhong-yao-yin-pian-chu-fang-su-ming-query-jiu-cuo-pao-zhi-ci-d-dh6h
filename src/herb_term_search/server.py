@@ -12,15 +12,18 @@ from urllib.parse import parse_qs, urlparse
 
 from herb_term_search.cli import EngineRuntime, build_runtime
 from herb_term_search.materia_dict.contracts import BannedAliasNotice
+from herb_term_search.review_adjudicator.contracts import ReviewRule
 
 API_ROUTES: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "summary": "服务健康检查与 SQLite WAL 状态"},
     {"method": "GET", "path": "/routes", "summary": "列出全部可用 HTTP 路由"},
     {"method": "GET", "path": "/api/revisions", "summary": "查看炮制词典版本时间窗与重叠冲突"},
     {"method": "POST", "path": "/api/revisions/activate", "summary": "切换激活词典版本并自动失效陈旧缓存"},
-    {"method": "POST", "path": "/api/query", "summary": "处方俗名清洗、束搜索归一、规则裁决并落库审计单"},
+    {"method": "POST", "path": "/api/query", "summary": "处方俗名清洗、束搜索归一、规则裁决、审方核对并落库审计单"},
     {"method": "POST", "path": "/api/banned-aliases", "summary": "新增或更新禁用混淆别名通告并传播缓存失效"},
-    {"method": "GET", "path": "/api/audits", "summary": "查询改写审计记录与禁用别名拦截单"},
+    {"method": "GET", "path": "/api/review-rules", "summary": "查询审方限量/先煎/特种配伍依据规则清单"},
+    {"method": "POST", "path": "/api/review-rules", "summary": "新增或更新审方规则并立即传播缓存失效重算"},
+    {"method": "GET", "path": "/api/audits", "summary": "查询改写审计记录、审方单与禁用别名拦截单"},
     {"method": "POST", "path": "/api/audits/reconcile", "summary": "执行双版本换版影响对账"},
 )
 
@@ -148,6 +151,50 @@ def dispatch_request(
                 HTTPStatus.OK,
                 {
                     "notice": notice.to_dict(),
+                    "generation_seq": gen_seq,
+                    "state_fingerprint": fingerprint,
+                    "invalidated_cache_rows": invalidated,
+                },
+            )
+
+        if verb == "GET" and path == "/api/review-rules":
+            return _json_response(
+                HTTPStatus.OK,
+                {"rules": [r.to_dict() for r in runtime.review.list_rules()]},
+            )
+
+        if verb == "POST" and path == "/api/review-rules":
+            body = _parse_json_body(body_bytes)
+            rule_id = str(body.get("rule_id", "")).strip()
+            rule_kind = str(body.get("rule_kind", "")).strip()
+            if not rule_id or rule_kind not in {"LIMIT", "EXEMPTION"}:
+                return _json_response(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Fields 'rule_id' and 'rule_kind' (LIMIT|EXEMPTION) are required"},
+                )
+            rule = ReviewRule(
+                rule_id=rule_id,
+                rule_kind=rule_kind,
+                herb_code=str(body.get("herb_code", "")),
+                canonical_name=str(body.get("canonical_name", "")),
+                processing_method=str(body.get("processing_method", "")),
+                max_grams=(float(body["max_grams"]) if body.get("max_grams") is not None else None),
+                require_pre_decoct=bool(body.get("require_pre_decoct", False)),
+                exemption_max_grams=(
+                    float(body["exemption_max_grams"])
+                    if body.get("exemption_max_grams") is not None
+                    else None
+                ),
+                basis=str(body.get("basis", "")),
+                revision_scope=str(body.get("revision_scope", "ALL")),
+                priority=int(body.get("priority", 0)),
+                enabled=bool(body.get("enabled", True)),
+            )
+            gen_seq, fingerprint, invalidated = runtime.review.upsert_rule(rule)
+            return _json_response(
+                HTTPStatus.OK,
+                {
+                    "rule": rule.to_dict(),
                     "generation_seq": gen_seq,
                     "state_fingerprint": fingerprint,
                     "invalidated_cache_rows": invalidated,
